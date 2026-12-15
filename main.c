@@ -87,6 +87,79 @@ static void print_dec(UINT64 v)
     }
 }
 
+/* Top (exclusive) physical address the loader identity map must cover.
+   A preliminary GetMemoryMap scan (buffer freed immediately; the final map
+   in mmap_build is unaffected) finds the end of the highest RAM-like
+   descriptor, so machines with more RAM than the old fixed 8 GiB coverage
+   (e.g. 16 GB + the above-4 GiB hole, top ~0x440000000) are fully mapped
+   instead of faulting when early code touches a high frame via the
+   identity map. The GOP framebuffer is included too, as before, since it
+   can sit above RAM. Floors: never below 16 GiB -- mapping address space
+   with no RAM behind it is harmless, and the floor keeps the guarantee
+   even if the preliminary scan fails or misses an unusual descriptor
+   type. Best effort only: any failure falls back to those floors. */
+static UINT64
+identity_top(struct boot_ctx *ctx)
+{
+    UINT64 top = 0x400000000ULL; /* 16 GiB floor */
+    EFI_STATUS status;
+    UINTN map_size = 0;
+    UINTN key = 0;
+    UINTN desc_size = 0;
+    UINT32 desc_ver = 0;
+    EFI_MEMORY_DESCRIPTOR *map = NULL;
+
+    if (ctx->fb_valid)
+    {
+        UINT64 fb_end = ctx->fb_addr +
+            (UINT64)ctx->fb_height * (UINT64)ctx->fb_pitch;
+        if (fb_end > top)
+            top = fb_end;
+    }
+
+    status = ctx->bs->GetMemoryMap(&map_size, NULL, &key, &desc_size,
+                                   &desc_ver);
+    if (status != EFI_BUFFER_TOO_SMALL || desc_size == 0)
+        return top;
+    map_size += 8 * desc_size + 4096;
+    status = ctx->bs->AllocatePool(EfiLoaderData, map_size, (void **)&map);
+    if (EFI_ERROR(status))
+        return top;
+    status = ctx->bs->GetMemoryMap(&map_size, map, &key, &desc_size,
+                                   &desc_ver);
+    if (!EFI_ERROR(status) && desc_size >= sizeof(EFI_MEMORY_DESCRIPTOR))
+    {
+        UINTN n = map_size / desc_size;
+        for (UINTN i = 0; i < n; i++)
+        {
+            EFI_MEMORY_DESCRIPTOR *d =
+                (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)map + i * desc_size);
+            UINT64 end;
+            switch (d->Type)
+            {
+            case EfiConventionalMemory:
+            case EfiLoaderCode:
+            case EfiLoaderData:
+            case EfiBootServicesCode:
+            case EfiBootServicesData:
+            case EfiRuntimeServicesCode:
+            case EfiRuntimeServicesData:
+            case EfiACPIReclaimMemory:
+            case EfiACPIMemoryNVS:
+            case EfiPersistentMemory:
+                break;
+            default:
+                continue; /* MMIO/reserved/unusable: not RAM the PMM hands out */
+            }
+            end = d->PhysicalStart + d->NumberOfPages * 4096ULL;
+            if (end > d->PhysicalStart && end > top)
+                top = end;
+        }
+    }
+    ctx->bs->FreePool(map);
+    return top;
+}
+
 EFI_STATUS
 efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
@@ -228,20 +301,26 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
        memory map already contains them. Page count covers PML4 + PDPT_lo
        + one PD per identity GiB + PDPT_hi + PD_kern. */
     {
-        /* Identity coverage must reach the framebuffer if it sits high. */
-        UINT64 hi = 0x100000000ULL;
-        if (ctx->fb_valid)
-        {
-            UINT64 fb_end = ctx->fb_addr +
-                (UINT64)ctx->fb_height * (UINT64)ctx->fb_pitch;
-            if (fb_end > hi)
-                hi = (fb_end + 0x3FFFFFFFULL) & ~0x3FFFFFFFULL;
-        }
-        pages = 3 + (hi >> 30) + 1; /* PML4 + PDPT_lo + 1GB PDs + PDPT_hi + PD_k */
-        if (pages < 12)
-            pages = 12;
-        if (pages > 64)
-            pages = 64;
+        /* Identity coverage reaches the top of RAM (and the framebuffer,
+           see identity_top). One 1 GiB PD per GiB covered, plus PML4 +
+           PDPT_lo + PDPT_hi + PD_kern. The single identity PDPT (behind
+           PML4[0]) holds 512 entries, so coverage caps at 512 GiB --
+           above any realistic RAM top -- instead of the old arbitrary
+           64-page/60 GiB clamp that also silently truncated coverage
+           (and the old 12-page minimum that fixed coverage at 8 GiB,
+           below a 16 GB machine's RAM top). */
+        UINT64 hi = identity_top(ctx);
+        UINT64 n_pd = (hi + 0x3FFFFFFFULL) >> 30;
+        if (n_pd < 16)
+            n_pd = 16; /* matches the 16 GiB floor in identity_top */
+        if (n_pd > 512)
+            n_pd = 512;
+        pages = 4 + (UINTN)n_pd;
+        bl_print("axboot: identity map top=");
+        bl_print_hex(hi);
+        bl_print(" tables pages=");
+        print_dec(pages);
+        bl_print("\n");
     }
     addr = 0; /* AllocateAnyPages ignores the input, but be explicit. */
     status = ctx->bs->AllocatePages(AllocateAnyPages, EfiLoaderData,

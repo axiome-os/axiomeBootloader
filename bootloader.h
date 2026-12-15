@@ -10,7 +10,9 @@
 #include "bootsplash.h"
 
 /* Number of pages reserved at AXBOOT_INFO_PHYS for struct axboot_info plus
-   the inline mmap array (struct ~0.5KB + 64 entries * 24B ~= 2KB). */
+   the inline mmap array (struct 376B + AXBOOT_MAX_MMAP entries * 24B = ~6.5KB
+   at the current 256-entry limit, i.e. 2 pages; 4 pages leaves slack well
+   clear of the kernel load address at 0x200000). */
 #define BOOTINFO_PAGES 4
 
 /* Temporary stack for the kernel handoff (post-ExitBootServices). */

@@ -1,4 +1,6 @@
-/* Loader page tables: identity-map low RAM (2 MiB huge pages) plus the
+/* Loader page tables: identity-map RAM (2 MiB huge pages, one PD per GiB;
+   the caller sizes the table run from the top of RAM -- see
+   identity_top() in main.c -- so coverage is not capped at 8 GiB) plus the
    kernel's higher-half alias, then jump to the 64-bit kernel entry with
    RDI = physical address of struct axboot_info. */
 
@@ -26,6 +28,10 @@ boot_tables_build(struct boot_ctx *ctx)
         return EFI_DEVICE_ERROR;
     /* Layout needs PML4 + PDPT_lo + n_pd PDs + PDPT_hi + PD_kern. */
     n_pd = ctx->tables_pages - 4;
+    /* The identity PDPT behind PML4[0] has 512 entries (512 GiB). Refuse
+       more rather than writing pdpt_lo[p] out of bounds. */
+    if (n_pd > 512)
+        return EFI_DEVICE_ERROR;
 
     /* Layout inside the allocated run:
          [0]        PML4

@@ -27,7 +27,10 @@ efi_to_axb(UINT32 t)
 
 /* Carve a reserved hole [base, base+len) out of usable entries, splitting
    them in place. Non-usable entries already count as reserved for PMM, so
-   only type-1 entries are touched. */
+   only type-1 entries are touched. If there is no room to split an entry,
+   the usable entry has already been trimmed to the part that does not
+   overlap the hole before the capacity check, so the dropped piece is
+   simply unrepresented (safe: the PMM only frees listed USABLE ranges). */
 static void
 reserve_range(struct axboot_mmap_entry *ents, UINT32 *count, UINT64 base,
               UINT64 len)
@@ -116,6 +119,7 @@ mmap_build(struct boot_ctx *ctx, struct axboot_info *info)
     UINT32 desc_ver = 0;
     struct axboot_mmap_entry tmp[AXBOOT_MAX_MMAP];
     UINT32 count = 0;
+    int overflow_warned = 0;
 
     /* Size query (expected to fail with BUFFER_TOO_SMALL). */
     status = ctx->bs->GetMemoryMap(&map_size, map, &key, &desc_size,
@@ -164,11 +168,37 @@ mmap_build(struct boot_ctx *ctx, struct axboot_info *info)
         }
         if (count >= AXBOOT_MAX_MMAP)
         {
-            /* Merge into the last entry if types are compatible-ish;
-               otherwise drop (should not happen on QEMU). */
-            tmp[count - 1].length += len;
-            if (tmp[count - 1].type != type)
+            /* No slot for this range (the same-type contiguous case was
+               already merged above). Never just extend the last entry by
+               len: unless this range starts exactly where the last entry
+               ends, that invents a merged range spanning the gap between
+               them -- and if the last entry is USABLE, the PMM would then
+               hand out the gap (possibly reserved/MMIO/firmware memory)
+               as if it were RAM.
+               Safe fallbacks, in order:
+               - exactly contiguous but a different type: extend the last
+                 entry and retype it RESERVED. The merged range covers
+                 exactly the two inputs (no gap), and reserved is the
+                 conservative type: the PMM only frees USABLE ranges, so
+                 the usable half is lost but nothing bogus is freed.
+               - otherwise: drop the range. Dropping is safe under the
+                 kernel PMM model (its bitmap starts all-used and only
+                 USABLE entries are marked free), so a dropped range is
+                 merely lost RAM / stays unallocatable, never invented
+                 RAM. AXBOOT_MAX_MMAP is sized so this needs a very
+                 fragmented firmware map; log it loudly once. */
+            if (!overflow_warned)
+            {
+                bl_print("axboot: WARNING memory map overflow, "
+                         "dropping overflow ranges\n");
+                overflow_warned = 1;
+            }
+            if (count > 0 &&
+                tmp[count - 1].base + tmp[count - 1].length == base)
+            {
+                tmp[count - 1].length += len;
                 tmp[count - 1].type = (UINT32)AXB_MEM_RESERVED;
+            }
             continue;
         }
         tmp[count].base = base;
