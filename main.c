@@ -369,29 +369,32 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
     splash_set_progress(ctx, 250);
 
-    /* 10. Point of no return. Retry once if the map changed under us. */
+    /* 10. Point of no return. On failure the firmware map changed
+       under us: rebuild it fully (mmap_build re-derives entries and
+       reservations from the fresh map and returns the new key)
+       before retrying. The old retry re-fetched only the key into
+       the same buffer while the kernel still received the FIRST
+       fetch's entry count/contents - a changed map could desync
+       count vs contents handed to the kernel PMM. */
     for (int attempt = 0; attempt < 3; attempt++)
     {
         status = ctx->bs->ExitBootServices(ImageHandle, ctx->memmap_key);
         if (!EFI_ERROR(status))
             break;
-        /* Re-fetch the map and its key, re-fill sizes only (reservations
-           are recomputed identically). */
+        if (attempt == 2)
+            break;
+        if (ctx->memmap)
         {
-            UINTN sz = ctx->memmap_size;
-            EFI_MEMORY_DESCRIPTOR *m = ctx->memmap;
-            UINTN key = 0;
-            UINTN dsz = 0;
-            UINT32 dver = 0;
-            EFI_STATUS s2 = ctx->bs->GetMemoryMap(&sz, m, &key, &dsz, &dver);
-            if (s2 == EFI_BUFFER_TOO_SMALL)
-            {
-                /* Should not happen (we over-allocated), bail out. */
-                bl_fatal("memory map grew during ExitBootServices");
-                return EFI_BUFFER_TOO_SMALL;
-            }
-            ctx->memmap_key = key;
+            ctx->bs->FreePool(ctx->memmap);
+            ctx->memmap = 0;
         }
+        status = mmap_build(ctx, info);
+        if (EFI_ERROR(status))
+            break;
+        /* mmap_build may have called boot services (allocations);
+           the key it captured is current, so EBS is retried next
+           iteration without further prints/allocations in between
+           beyond the call itself. */
     }
     if (EFI_ERROR(status))
     {

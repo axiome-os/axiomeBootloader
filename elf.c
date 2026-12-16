@@ -91,7 +91,10 @@ elf_load(struct boot_ctx *ctx)
         bl_print("axboot: bad phentsize\n");
         return EFI_LOAD_ERROR;
     }
-    if (eh->phoff + (UINT64)eh->phnum * sizeof(*ph) > ctx->file_size)
+    /* Overflow-safe phdr table bounds (phoff near 2^64 used to wrap
+       the sum comparison and pass). */
+    if (eh->phoff > ctx->file_size ||
+        (UINT64)eh->phnum > (ctx->file_size - eh->phoff) / sizeof(*ph))
     {
         bl_print("axboot: phdrs past EOF\n");
         return EFI_LOAD_ERROR;
@@ -104,6 +107,11 @@ elf_load(struct boot_ctx *ctx)
                                    (UINT64)i * sizeof(*ph));
         if (ph->type != PT_LOAD || ph->memsz == 0)
             continue;
+        if (ph->filesz > ph->memsz || ph->paddr > UINT64_MAX - ph->memsz)
+        {
+            bl_print("axboot: bad segment geometry\n");
+            return EFI_LOAD_ERROR;
+        }
         if (ph->paddr < lo)
             lo = ph->paddr;
         if (ph->paddr + ph->memsz > hi)
@@ -150,7 +158,8 @@ elf_load(struct boot_ctx *ctx)
                                    (UINT64)i * sizeof(*ph));
         if (ph->type != PT_LOAD || ph->memsz == 0)
             continue;
-        if (ph->offset + ph->filesz > ctx->file_size)
+        if (ph->offset > ctx->file_size ||
+            ph->filesz > ctx->file_size - ph->offset)
         {
             bl_print("axboot: segment past EOF\n");
             return EFI_LOAD_ERROR;
