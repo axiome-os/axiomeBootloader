@@ -10,7 +10,7 @@ BUILD_DIR := $(REPO_ROOT)/build/bootloader
 # Tool locations are overridable via environment or command line, e.g.:
 #   make CROSS_PREFIX=/opt/axiome/cross/bin OBJCOPY=llvm-objcopy
 #   make EFI_PREFIX=/usr
-CROSS_PREFIX ?= $(HOME)/opt/cross/bin
+CROSS_PREFIX ?= $(HOME)/opt/axiome/bin
 CROSS   := $(CROSS_PREFIX)/x86_64-elf-
 # Do not let make's built-in CC/LD defaults beat the cross tools: only a
 # command-line or environment override replaces them.
